@@ -1,0 +1,57 @@
+# Builds LifeHub on a free GitHub Mac, runs the tests, and makes LifeHub.ipa to install with Sideloadly.
+# Runs on every push, or by hand from the Actions tab ("Run workflow").
+name: Build LifeHub
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      BUNDLE_PREFIX: com.pavankumar   # keep the same as in project.yml
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Run unit tests
+        run: |
+          UDID=$(xcrun simctl list devices available | grep -E "iPhone" | head -1 | grep -oE "[0-9A-F-]{36}")
+          echo "Testing on simulator $UDID"
+          xcodebuild test -project LifeHub.xcodeproj -scheme LifeHub -destination "id=$UDID" \
+            CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || (grep -E "error:|failed|XCTAssert" test.log | head -80; tail -60 test.log; exit 1)
+          grep -E "Executed [0-9]+ tests" test.log | tail -1 || true
+
+      - name: Build for iPhone (unsigned)
+        run: |
+          xcodebuild archive -project LifeHub.xcodeproj -scheme LifeHub -configuration Release \
+            -destination "generic/platform=iOS" -archivePath build/LifeHub.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO > build.log 2>&1 || (grep -E "error:" build.log | head -80; tail -60 build.log; exit 1)
+
+      - name: Add entitlements and package LifeHub.ipa
+        run: |
+          APP=build/LifeHub.xcarchive/Products/Applications/LifeHub.app
+          GROUP="group.${BUNDLE_PREFIX}.lifehub"
+          sed "s/\$(APP_GROUP_ID)/$GROUP/" App/LifeHub.entitlements > ci/app.entitlements
+          sed "s/\$(APP_GROUP_ID)/$GROUP/" Widgets/LifeHubWidgets.entitlements > ci/widgets.entitlements
+          # Ad-hoc sign with the entitlements so Sideloadly knows the app needs the App Group. Sideloadly re-signs with your Apple ID.
+          codesign --force --sign - --entitlements ci/widgets.entitlements "$APP/PlugIns/LifeHubWidgets.appex"
+          codesign --force --sign - --entitlements ci/app.entitlements "$APP"
+          mkdir -p Payload && cp -R "$APP" Payload/
+          zip -qry LifeHub.ipa Payload
+          ls -lh LifeHub.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LifeHub-ipa
+          path: LifeHub.ipa
+          retention-days: 30

@@ -1,0 +1,10 @@
+LifeHub.xcodeproj/
+build/
+Payload/
+*.ipa
+*.log
+ci/*.entitlements
+.DS_Store
+# Never commit personal data
+*backup*.json
+*.csv
